@@ -1,6 +1,7 @@
 package actions
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/D8-X/d8x-cli/internal/components"
@@ -123,6 +124,7 @@ func TestAwsConfigurerGenerateVariables(t *testing.T) {
 		"-var", "region=region",
 		"-var", "authorized_key=the_key",
 		"-var", "db_instance_class=db.t4g.small",
+		"-var", "worker_size=t3.small",
 		"-var", "create_broker_server=true",
 		"-var", "rds_creds_filepath=" + RDS_CREDS_FILE,
 		"-var", "create_swarm=true",
@@ -137,4 +139,9 @@ func TestAwsConfigurerGenerateVariables(t *testing.T) {
 		"AWS_DEFAULT_REGION=region",
 	}
 	assert.Equal(t, wantEnv, a.awsEnv())
+}
+
+func TestRdsCredsPath_IsParentOfTfDir(t *testing.T) {
+	tfDir := filepath.Join("tmp", "d8x-cli", "staging", "terraform")
+	assert.Equal(t, filepath.Join("tmp", "d8x-cli", "staging", RDS_CREDS_FILE), rdsCredsPath(tfDir))
 }

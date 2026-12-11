@@ -42,6 +42,9 @@ func (c *Container) CopyAWSTFFiles() error {
 	}
 
 	fmt.Println(styles.ItalicText.Render("Fetching Terraform configs from GitHub..."))
+	if err := clearFetchedTerraformFiles(c.ProvisioningTfDir); err != nil {
+		return fmt.Errorf("clearing stale terraform files in %s: %w", c.ProvisioningTfDir, err)
+	}
 	if err := ghFetchDir(token, "terraform/aws", c.ProvisioningTfDir); err != nil {
 		return fmt.Errorf("fetching terraform/aws from GitHub: %w", err)
 	}
@@ -125,7 +128,14 @@ func (a *awsConfigurer) PostProvisioningAction(c *Container) error {
 
 	recoveryHint := fmt.Sprintf("Easiest retry: rerun \"d8x setup provision\" and accept the auto-create prompt. Manual alternative: on the manager (\"d8x ssh manager\") run a psql against the RDS host using the values from Bitwarden fields AWS_RDS_HOST_%s / AWS_RDS_PORT_%s / AWS_RDS_USER_%s / AWS_RDS_PASSWORD_%s and execute \"CREATE DATABASE %s;\".", envUpper, envUpper, envUpper, envUpper, dbName)
 
-	create, perr := c.TUI.NewPrompt(fmt.Sprintf("Auto-create the %q database on RDS now? (decline only if you'll create it manually on the manager before \"d8x setup swarm-deploy\")", dbName), true)
+	create, perr := c.TUI.NewPrompt(
+		yesNoQuestion(
+			fmt.Sprintf("Create the %q database on the RDS instance now?", dbName),
+			"connects to RDS with the credentials from Bitwarden and runs CREATE DATABASE",
+			fmt.Sprintf("nothing is created; you must create %q yourself before running \"d8x setup swarm-deploy\" or the history service will fail to start", dbName),
+		),
+		true,
+	)
 	if perr != nil {
 		return perr
 	}
@@ -151,17 +161,26 @@ func (a *awsConfigurer) PostProvisioningAction(c *Container) error {
 	return nil
 }
 
+// rdsCredsPath is where terraform writes the RDS credentials file. The
+// terraform/aws module writes it to "../${var.rds_creds_filepath}", relative
+// to terraform's working directory (the tf dir), so it lands in the tf dir's
+// parent, not in the directory the cli was started from.
+func rdsCredsPath(tfDir string) string {
+	return filepath.Join(filepath.Dir(tfDir), RDS_CREDS_FILE)
+}
+
 func (a *awsConfigurer) uploadRDSCredsToBitwarden(c *Container) bool {
+	credsPath := rdsCredsPath(c.ProvisioningTfDir)
 	if os.Getenv("BW_SESSION") == "" {
-		fmt.Println(styles.ItalicText.Render("BW_SESSION not set; not uploading RDS credentials to Bitwarden. They remain in ./aws_rds_postgres.txt only. Unlock Bitwarden (\"bw unlock\") and rerun \"d8x setup provision\" to persist them."))
+		fmt.Println(styles.ItalicText.Render(fmt.Sprintf("BW_SESSION not set; not uploading RDS credentials to Bitwarden. They remain in %s only. Unlock Bitwarden (\"bw unlock\") and rerun \"d8x setup provision\" to persist them.", credsPath)))
 		return false
 	}
 	if c.SelectedEnv == "" {
 		return false
 	}
-	creds, err := os.ReadFile(RDS_CREDS_FILE)
+	creds, err := os.ReadFile(credsPath)
 	if err != nil {
-		fmt.Printf("%s warning: could not read %s after terraform: %s. RDS credentials not uploaded to Bitwarden.\n", warning, RDS_CREDS_FILE, err)
+		fmt.Printf("%s warning: could not read %s after terraform: %s. RDS credentials not uploaded to Bitwarden.\n", warning, credsPath, err)
 		return false
 	}
 	credsMap := parseAwsRDSCredentialsFile(creds)
@@ -195,8 +214,8 @@ func (a *awsConfigurer) uploadRDSCredsToBitwarden(c *Container) bool {
 		}
 	}
 	if savedAll {
-		if err := os.Remove(RDS_CREDS_FILE); err != nil && !errors.Is(err, os.ErrNotExist) {
-			fmt.Printf("%s warning: RDS credentials saved to Bitwarden but could not delete local %s: %s\n", warning, RDS_CREDS_FILE, err)
+		if err := os.Remove(credsPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Printf("%s warning: RDS credentials saved to Bitwarden but could not delete local %s: %s\n", warning, credsPath, err)
 		}
 	}
 	return savedAll
@@ -262,6 +281,7 @@ func (a *awsConfigurer) generateVariables() []string {
 		// Do not include the quotes here
 		"-var", fmt.Sprintf(`authorized_key=%s`, a.authorizedKey),
 		"-var", fmt.Sprintf("db_instance_class=%s", a.RDSInstanceClass),
+		"-var", fmt.Sprintf("worker_size=%s", defaultStr(a.SwarmNodeSize, "t3.small")),
 		"-var", fmt.Sprintf(`create_broker_server=%t`, a.CreateBrokerServer),
 		"-var", fmt.Sprintf(`rds_creds_filepath=%s`, RDS_CREDS_FILE),
 		"-var", fmt.Sprintf(`create_swarm=%t`, a.DeploySwarm),
@@ -381,7 +401,6 @@ func (c *InputCollector) CollectAwProviderDetails(cfg *configs.D8XConfig) (awsCo
 	cfgAws := awsCfg.D8XAWSConfig
 	cfgAws.AccesKey = ""
 	cfgAws.SecretKey = ""
-	cfgAws.RDSCredentialsFilePath = ""
 	cfg.AWSConfig = &cfgAws
 	cfg.ServerProvider = configs.D8XServerProviderAWS
 
