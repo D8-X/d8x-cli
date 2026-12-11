@@ -163,11 +163,15 @@ func (c *Container) HealthCheck(ctx *cli.Context) error {
 			}
 			if brokerHostname != "" {
 				rpcHealthURL := fmt.Sprintf("https://%s/rpc/health", brokerHostname)
-				curlCmd := fmt.Sprintf(`curl -s -o /dev/null -w '%%{http_code}' -H %s %s`, shQuote("Origin: "+healthCheckOrigin()), rpcHealthURL)
 				if apiKey := os.Getenv("NGINX_API_KEY"); apiKey != "" {
-					curlCmd = fmt.Sprintf(`curl -s -o /dev/null -w '%%{http_code}' -H %s -H %s %s`, shQuote("Origin: "+healthCheckOrigin()), shQuote("X-Api-Key: "+apiKey), rpcHealthURL)
+					// The header is read from stdin (-H @-) so the key never
+					// appears in the remote command line (ps, /proc, DEBUG output).
+					curlCmd := fmt.Sprintf(`curl -s -o /dev/null -w '%%{http_code}' -H @- %s`, shQuote(rpcHealthURL))
+					out, err = execCommandWithStdin(brokerConn, curlCmd, "X-Api-Key: "+apiKey+"\n")
+				} else {
+					curlCmd := fmt.Sprintf(`curl -s -o /dev/null -w '%%{http_code}' %s`, shQuote(rpcHealthURL))
+					out, err = brokerConn.ExecCommand(curlCmd)
 				}
-				out, err = brokerConn.ExecCommand(curlCmd)
 				code := strings.TrimSpace(string(out))
 				icon := notok
 				codeDisplay := styles.ErrorText.Render("unreachable")
@@ -215,7 +219,6 @@ func (c *Container) healthCheckWithBackoff(ch chan healthCheckMsg, svc configs.D
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Origin", healthCheckOrigin())
 	if apiKey := os.Getenv("NGINX_API_KEY"); apiKey != "" {
 		req.Header.Set("X-Api-Key", apiKey)
 	}
@@ -230,11 +233,20 @@ func (c *Container) healthCheckWithBackoff(ch chan healthCheckMsg, svc configs.D
 	return nil
 }
 
-func healthCheckOrigin() string {
-	if o := os.Getenv("HEALTHCHECK_ORIGIN"); o != "" {
-		return o
+// execCommandWithStdin runs cmd on the remote host and feeds stdin to it, so
+// secrets can be passed without putting them on the remote command line.
+func execCommandWithStdin(cn conn.SSHConnection, cmd, stdin string) ([]byte, error) {
+	client := cn.GetClient()
+	if client == nil {
+		return nil, fmt.Errorf("no ssh client available")
 	}
-	return "https://localhost"
+	session, err := client.NewSession()
+	if err != nil {
+		return nil, err
+	}
+	defer session.Close()
+	session.Stdin = strings.NewReader(stdin)
+	return session.CombinedOutput(cmd)
 }
 
 // healthChecksSwarmServices parses services statuses from manager node
