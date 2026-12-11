@@ -163,8 +163,15 @@ func (c *Container) HealthCheck(ctx *cli.Context) error {
 			}
 			if brokerHostname != "" {
 				rpcHealthURL := fmt.Sprintf("https://%s/rpc/health", brokerHostname)
-				curlCmd := fmt.Sprintf(`curl -s -o /dev/null -w '%%{http_code}' %s`, rpcHealthURL)
-				out, err = brokerConn.ExecCommand(curlCmd)
+				if apiKey := os.Getenv("NGINX_API_KEY"); apiKey != "" {
+					// The header is read from stdin (-H @-) so the key never
+					// appears in the remote command line (ps, /proc, DEBUG output).
+					curlCmd := fmt.Sprintf(`curl -s -o /dev/null -w '%%{http_code}' -H @- %s`, shQuote(rpcHealthURL))
+					out, err = execCommandWithStdin(brokerConn, curlCmd, "X-Api-Key: "+apiKey+"\n")
+				} else {
+					curlCmd := fmt.Sprintf(`curl -s -o /dev/null -w '%%{http_code}' %s`, shQuote(rpcHealthURL))
+					out, err = brokerConn.ExecCommand(curlCmd)
+				}
 				code := strings.TrimSpace(string(out))
 				icon := notok
 				codeDisplay := styles.ErrorText.Render("unreachable")
@@ -224,6 +231,22 @@ func (c *Container) healthCheckWithBackoff(ch chan healthCheckMsg, svc configs.D
 	}
 
 	return nil
+}
+
+// execCommandWithStdin runs cmd on the remote host and feeds stdin to it, so
+// secrets can be passed without putting them on the remote command line.
+func execCommandWithStdin(cn conn.SSHConnection, cmd, stdin string) ([]byte, error) {
+	client := cn.GetClient()
+	if client == nil {
+		return nil, fmt.Errorf("no ssh client available")
+	}
+	session, err := client.NewSession()
+	if err != nil {
+		return nil, err
+	}
+	defer session.Close()
+	session.Stdin = strings.NewReader(stdin)
+	return session.CombinedOutput(cmd)
 }
 
 // healthChecksSwarmServices parses services statuses from manager node
