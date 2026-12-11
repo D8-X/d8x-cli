@@ -7,15 +7,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
+// clearFetchedTerraformFiles removes what a previous ghFetchDir put in dir, so
+// a .tf file deleted upstream does not linger. It removes only terraform
+// config files (*.tf, *.tf.json, *.tfvars, *.tfvars.json) and module
+// subdirectories. Everything else stays: state and its backups, workspace
+// state (terraform.tfstate.d), .terraform and its lock file, override files
+// written by hand, and files terraform writes as output, such as the RDS
+// credentials file.
 func clearFetchedTerraformFiles(dir string) error {
-	keep := map[string]bool{
-		"terraform.tfstate":        true,
-		"terraform.tfstate.backup": true,
-		".terraform":               true,
-		".terraform.lock.hcl":      true,
-	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -24,7 +26,7 @@ func clearFetchedTerraformFiles(dir string) error {
 		return err
 	}
 	for _, e := range entries {
-		if keep[e.Name()] {
+		if !isFetchedTerraformEntry(e) {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
@@ -32,6 +34,21 @@ func clearFetchedTerraformFiles(dir string) error {
 		}
 	}
 	return nil
+}
+
+func isFetchedTerraformEntry(e os.DirEntry) bool {
+	name := e.Name()
+	if e.IsDir() {
+		return !strings.HasPrefix(name, ".") && name != "terraform.tfstate.d"
+	}
+	if !e.Type().IsRegular() {
+		return false
+	}
+	base := strings.TrimSuffix(name, ".json")
+	if base == "override.tf" || strings.HasSuffix(base, "_override.tf") {
+		return false
+	}
+	return strings.HasSuffix(base, ".tf") || strings.HasSuffix(base, ".tfvars")
 }
 
 func ghFetchDir(token, repoPath, localDir string) error {

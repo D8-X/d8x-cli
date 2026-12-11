@@ -139,3 +139,31 @@ func TestClearFetchedTerraformFiles_KeepsStateDropsStale(t *testing.T) {
 
 	assert.NoError(t, clearFetchedTerraformFiles(filepath.Join(dir, "does-not-exist")))
 }
+
+func TestClearFetchedTerraformFiles_KeepsNonFetchedFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{
+		"main.tf", "extra.tf.json", "env.auto.tfvars",
+		RDS_CREDS_FILE, "override.tf", "local_override.tf", "local_override.tf.json",
+		"plan.out", "terraform.tfstate.1700000000.backup",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("x"), 0600))
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "terraform.tfstate.d", "staging"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "terraform.tfstate.d", "staging", "terraform.tfstate"), []byte("x"), 0600))
+
+	require.NoError(t, clearFetchedTerraformFiles(dir))
+
+	for _, kept := range []string{
+		RDS_CREDS_FILE, "override.tf", "local_override.tf", "local_override.tf.json",
+		"plan.out", "terraform.tfstate.1700000000.backup",
+		filepath.Join("terraform.tfstate.d", "staging", "terraform.tfstate"),
+	} {
+		_, err := os.Stat(filepath.Join(dir, kept))
+		assert.NoError(t, err, "%s must survive", kept)
+	}
+	for _, gone := range []string{"main.tf", "extra.tf.json", "env.auto.tfvars"} {
+		_, err := os.Stat(filepath.Join(dir, gone))
+		assert.True(t, os.IsNotExist(err), "%s must be removed", gone)
+	}
+}
