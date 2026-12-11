@@ -161,17 +161,26 @@ func (a *awsConfigurer) PostProvisioningAction(c *Container) error {
 	return nil
 }
 
+// rdsCredsPath is where terraform writes the RDS credentials file. The
+// terraform/aws module writes it to "../${var.rds_creds_filepath}", relative
+// to terraform's working directory (the tf dir), so it lands in the tf dir's
+// parent, not in the directory the cli was started from.
+func rdsCredsPath(tfDir string) string {
+	return filepath.Join(filepath.Dir(tfDir), RDS_CREDS_FILE)
+}
+
 func (a *awsConfigurer) uploadRDSCredsToBitwarden(c *Container) bool {
+	credsPath := rdsCredsPath(c.ProvisioningTfDir)
 	if os.Getenv("BW_SESSION") == "" {
-		fmt.Println(styles.ItalicText.Render("BW_SESSION not set; not uploading RDS credentials to Bitwarden. They remain in ./aws_rds_postgres.txt only. Unlock Bitwarden (\"bw unlock\") and rerun \"d8x setup provision\" to persist them."))
+		fmt.Println(styles.ItalicText.Render(fmt.Sprintf("BW_SESSION not set; not uploading RDS credentials to Bitwarden. They remain in %s only. Unlock Bitwarden (\"bw unlock\") and rerun \"d8x setup provision\" to persist them.", credsPath)))
 		return false
 	}
 	if c.SelectedEnv == "" {
 		return false
 	}
-	creds, err := os.ReadFile(RDS_CREDS_FILE)
+	creds, err := os.ReadFile(credsPath)
 	if err != nil {
-		fmt.Printf("%s warning: could not read %s after terraform: %s. RDS credentials not uploaded to Bitwarden.\n", warning, RDS_CREDS_FILE, err)
+		fmt.Printf("%s warning: could not read %s after terraform: %s. RDS credentials not uploaded to Bitwarden.\n", warning, credsPath, err)
 		return false
 	}
 	credsMap := parseAwsRDSCredentialsFile(creds)
@@ -205,8 +214,8 @@ func (a *awsConfigurer) uploadRDSCredsToBitwarden(c *Container) bool {
 		}
 	}
 	if savedAll {
-		if err := os.Remove(RDS_CREDS_FILE); err != nil && !errors.Is(err, os.ErrNotExist) {
-			fmt.Printf("%s warning: RDS credentials saved to Bitwarden but could not delete local %s: %s\n", warning, RDS_CREDS_FILE, err)
+		if err := os.Remove(credsPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Printf("%s warning: RDS credentials saved to Bitwarden but could not delete local %s: %s\n", warning, credsPath, err)
 		}
 	}
 	return savedAll
