@@ -18,7 +18,6 @@ services:
       REDIS_PW: "${REDIS_PW}"
       BROKER_FEE_TBPS: "${BROKER_FEE_TBPS}"
       CONFIG_PATH: /chain_config
-      CONFIG_RPC_PATH: /rpc_config
       KEYFILE_PATH: /keyfile/
     logging:
       options:
@@ -26,7 +25,6 @@ services:
         max-file: "10"
     configs:
       - chain_config
-      - rpc_config
     volumes:
       - keyvol:/keyfile
     env_file:
@@ -59,6 +57,30 @@ services:
     env_file:
       - path: .env
         required: false
+
+  rpc-proxy:
+    image: ghcr.io/d8-x/d8x-rpc-proxy:main
+    restart: always
+    depends_on:
+      - redis
+    ports:
+      - ${BROKER_PRIVATE_IP:-127.0.0.1}:8090:8080
+    networks:
+      - app-net
+    environment:
+      CHAIN_ID: "${CHAIN_ID}"
+      RPC_CONFIG_FILE: /rpc_config
+      PRIVY_APP_ID: "${PRIVY_APP_ID}"
+      RATE_LIMIT: "${RATE_LIMIT}"
+      ENFORCE_MODE: "${ENFORCE_MODE}"
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: "${REDIS_PW}"
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "10"
+    configs:
+      - rpc_config
 
   redis:
     image: redis

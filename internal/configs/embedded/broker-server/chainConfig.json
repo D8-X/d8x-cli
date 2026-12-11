@@ -1,42 +1,10 @@
 [
   {
-    "chainId": 195,
-    "name": "x1",
-    "allowedExecutors": []
+    "chainId": 8453,
+    "name": "base"
   },
   {
-    "chainId": 196,
-    "name": "xlayer",
-    "allowedExecutors": []
-  },
-  {
-    "chainId": 1101,
-    "name": "zkEVM Mainnet",
-    "allowedExecutors": []
-  },
-  {
-    "chainId": 2442,
-    "name": "cardona",
-    "allowedExecutors": []
-  },
-  {
-    "chainId": 421614,
-    "name": "arbitrumSepolia",
-    "allowedExecutors": []
-  },
-  {
-    "chainId": 42161,
-    "name": "arbitrum",
-    "allowedExecutors": []
-  },
-  {
-    "chainId": 80084,
-    "name": "bartio",
-    "allowedExecutors": []
-  },
-  {
-    "chainId": 1444673419,
-    "name": "europaTestnet",
-    "allowedExecutors": []
+    "chainId": 84532,
+    "name": "base sepolia"
   }
 ]

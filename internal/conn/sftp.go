@@ -1,7 +1,7 @@
 package conn
 
 import (
-	"os"
+	"fmt"
 	"path"
 
 	"github.com/pkg/sftp"
@@ -9,13 +9,10 @@ import (
 )
 
 type SftpCopySrcDest struct {
-	// Local source
-	Src string
-	// Remote destination
-	Dst string
+	Content []byte
+	Dst     string
 }
 
-// CopyFilesOverSftp copies the list of srcDst to remote conn.
 func CopyFilesOverSftp(
 	conn *ssh.Client,
 	srcDst ...SftpCopySrcDest,
@@ -26,30 +23,24 @@ func CopyFilesOverSftp(
 	}
 
 	for _, cp := range srcDst {
-		// Ensure dir exists on remote
 		dir := path.Dir(cp.Dst)
 		if err := s.MkdirAll(dir); err != nil {
 			return err
 		}
 
-		// Open source file
-		srcFileContents, err := os.ReadFile(cp.Src)
-		if err != nil {
-			return err
+		content := cp.Content
+		if content == nil {
+			return fmt.Errorf("sftp copy: Dst=%q has no Content", cp.Dst)
 		}
 
-		// Open remote file
 		dstFd, err := s.Create(cp.Dst)
 		if err != nil {
 			return err
 		}
-
-		// Write
-		_, err = dstFd.Write(srcFileContents)
-		if err != nil {
+		if _, err := dstFd.Write(content); err != nil {
+			dstFd.Close()
 			return err
 		}
-
 		dstFd.Close()
 	}
 

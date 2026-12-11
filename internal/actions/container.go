@@ -14,19 +14,9 @@ import (
 	"github.com/urfave/cli/v2"
 )
 
-type ChainInfo struct {
-	ChainId   string
-	ChainName string
-}
-
-type SSHConnectionMaker func()
-
 // Container is the cli container which provides all the command and subcommand
 // actions
 type Container struct {
-	// ConfigDir is the configuration directory path
-	ConfigDir string
-
 	// Default ssh key pathname. Defaults to ./id_ed25519 for private key. For
 	// public key same name is used + .pub
 	SshKeyPath string
@@ -35,16 +25,11 @@ type Container struct {
 	// have ssh key provided via SshKeyPath added to authorized_keys
 	DefaultClusterUserName string
 
-	// Password of DefaultClusterUserName. If not provided, attempt to read
-	// password from ./password.txt will be made in Before action. If
-	// Configuration action was executed, the password value will be set.
 	UserPassword string
 
-	// Directory to the terraform files. Defaults to ./terraform but can be
-	// overriden by --tf-dir flag
-	ProvisioningTfDir string
+	SelectedEnv string
 
-	EmbedCopier files.EmbedFileCopier
+	ProvisioningTfDir string
 
 	FS files.FSInteractor
 
@@ -76,13 +61,20 @@ type Container struct {
 
 	// Global input state
 	Input *InputCollector
+
+	BitwardenFields map[string]string
+
+	BitwardenStatus string
+
+	bitwardenLoaded bool
+
+	LastEnvBackupPath string
 }
 
 func NewDefaultContainer() (*Container, error) {
 
 	httpClient := http.DefaultClient
 	return &Container{
-		EmbedCopier:   files.NewEmbedFileCopier(),
 		FS:            files.NewFileSystemInteractor(),
 		HostsCfg:      files.NewFSHostsFileInteractor(configs.DEFAULT_HOSTS_FILE),
 		HttpClient:    httpClient,

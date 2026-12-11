@@ -1,9 +1,11 @@
 package actions
 
 import (
+	"slices"
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -20,13 +22,16 @@ import (
 	"golang.org/x/net/html"
 )
 
-type DokcerStackFileServices struct {
-	Services []struct {
-	} `yaml:"services"`
-}
-
 func (c *Container) ServiceUpdate(ctx *cli.Context) error {
 	styles.PrintCommandTitle("Updating swarm services...")
+
+	cfg, err := c.ConfigRWriter.Read()
+	if err != nil {
+		return err
+	}
+	if _, err := c.EnsureProvisionedEnvironment(cfg); err != nil {
+		return err
+	}
 
 	// Swarm services
 	services, err := configs.GetSwarmDockerServices(true)
@@ -70,20 +75,30 @@ func (c *Container) ServiceUpdate(ctx *cli.Context) error {
 	brokerRedisPassword := ""
 	brokerFeeTBPS := ""
 	brokerPrivateKey := ""
+	needsBrokerKey := slices.Contains(selectedBrokerServicesToUpdate, "broker")
+	
 	if len(selectedBrokerServicesToUpdate) > 0 {
 		cfg, err := c.ConfigRWriter.Read()
 		if err != nil {
 			return err
 		}
 
-		// Ask for private key
-		pk, _, err := c.CollectAndValidatePrivateKey("Enter your broker private key:")
-		if err != nil {
-			return err
+		if needsBrokerKey {
+			c.Input.SelectedEnv = c.SelectedEnv
+			if err := c.Input.CollectBrokerPrivateKey(); err != nil {
+				return err
+			}
+			brokerPrivateKey = c.Input.brokerDeployInput.privateKey
 		}
-		brokerPrivateKey = pk
 
-		if !cfg.BrokerDeployed {
+		if c.SelectedEnv != "" {
+			envKey := "BROKER_REDIS_PW_" + strings.ToUpper(c.SelectedEnv)
+			if pw := os.Getenv(envKey); pw != "" {
+				brokerRedisPassword = pw
+			}
+		}
+
+		if !cfg.BrokerDeployed && brokerRedisPassword == "" {
 			fmt.Println(styles.ErrorText.Render("Broker server configuration not found, make sure you have deployed the broker server first (d8x setup broker-deploy), otherwise the update might fail."))
 			fmt.Println("Enter your broker redis password:")
 			pwd, err := c.TUI.NewInput(
@@ -109,8 +124,12 @@ func (c *Container) ServiceUpdate(ctx *cli.Context) error {
 				return err
 			}
 		} else {
-			brokerRedisPassword = cfg.BrokerServerConfig.RedisPassword
-			brokerFeeTBPS = cfg.BrokerServerConfig.FeeTBPS
+			if brokerRedisPassword == "" {
+				brokerRedisPassword = cfg.BrokerServerConfig.RedisPassword
+			}
+			if brokerFeeTBPS == "" {
+				brokerFeeTBPS = cfg.BrokerServerConfig.FeeTBPS
+			}
 		}
 	}
 
@@ -125,7 +144,7 @@ func (c *Container) ServiceUpdate(ctx *cli.Context) error {
 	return c.HealthCheck(ctx)
 }
 
-func (c *Container) updateSwarmServices(ctx *cli.Context, selectedSwarmServicesToUpdate []string, services map[string]configs.DockerService) error {
+func (c *Container) updateSwarmServices(_ *cli.Context, selectedSwarmServicesToUpdate []string, services map[string]configs.DockerService) error {
 	if len(selectedSwarmServicesToUpdate) == 0 {
 		return nil
 	}
@@ -150,10 +169,6 @@ func (c *Container) updateSwarmServices(ctx *cli.Context, selectedSwarmServicesT
 		}(svcToUpdate)
 	}
 	wg.Wait()
-
-	// Prompt user to enter referral executor key whenever we update referral
-	// service.
-	referralExecutorKey := ""
 
 	// Prompt user to select the tags to use for updating services. Use image
 	// tags with hashes fetched from github but also allow to enter the image
@@ -201,19 +216,9 @@ func (c *Container) updateSwarmServices(ctx *cli.Context, selectedSwarmServicesT
 		}
 
 		selectedImageReferenceForUpdate[svcToUpdate] = imgToUse
-
-		// Collect private key for referral service
-		if svcToUpdate == "referral" {
-			executorkey, _, err := c.Input.CollectAndValidatePrivateKey("Enter your referral payment executor private key:")
-			if err != nil {
-				return err
-			}
-			referralExecutorKey = "0x" + strings.TrimPrefix(executorkey, "0x")
-		}
-
 	}
 
-	workerIps, err := c.HostsCfg.GetWorkerIps()
+	workerIps, err := c.HostsCfg.GetWorkerPrivateIps()
 	if err != nil {
 		return err
 	}
@@ -223,10 +228,6 @@ func (c *Container) updateSwarmServices(ctx *cli.Context, selectedSwarmServicesT
 		return err
 	}
 
-	password, err := c.GetPassword(ctx)
-	if err != nil {
-		return err
-	}
 	managerIp, err := c.HostsCfg.GetMangerPublicIp()
 	if err != nil {
 		return err
@@ -240,35 +241,6 @@ func (c *Container) updateSwarmServices(ctx *cli.Context, selectedSwarmServicesT
 		imgToUse := selectedImageReferenceForUpdate[svcToUpdate]
 		fmt.Printf("Updating %s to %s\n", svcToUpdate, imgToUse)
 
-		// For referral system - we need to update the referral executor private
-		// key, since the new version will have different encryption key and
-		// keyfile.txt will be reencrypted
-		// var oldKeyfile string = ""
-		if svcToUpdate == "referral" {
-			// Remove existing referral service
-			fmt.Println("Scaling down referral service")
-			if err := sshConn.ExecCommandPiped(
-				fmt.Sprintf("docker service scale %s_%s=0", dockerStackName, svcToUpdate),
-			); err != nil {
-				fmt.Println(styles.ErrorText.Render(
-					fmt.Sprintf("removing referral service: %v\n", err),
-				))
-				continue
-			}
-
-			// Store old key just in case
-			_, err := sshConn.ExecCommand(fmt.Sprintf(`echo '%s' | sudo -S cat /var/nfs/general/keyfile.txt`, password))
-			if err != nil {
-				return err
-			}
-			// Write new keyfile
-			out, err := sshConn.ExecCommand(fmt.Sprintf(`echo '%s' | sudo -S bash -c "echo -n '%s' > /var/nfs/general/keyfile.txt"`, password, referralExecutorKey))
-			if err != nil {
-				fmt.Println(string(out))
-				return fmt.Errorf("updating executor private key file: %w", err)
-			}
-		}
-
 		// Append stack name for service
 		svcStackName := dockerStackName + "_" + svcToUpdate
 
@@ -276,7 +248,7 @@ func (c *Container) updateSwarmServices(ctx *cli.Context, selectedSwarmServicesT
 		done := make(chan struct{})
 		go func() {
 			err := sshConn.ExecCommandPiped(
-				fmt.Sprintf(`docker service update --image %s %s`, imgToUse, svcStackName),
+				fmt.Sprintf(`docker service update --force --image %s %s`, imgToUse, svcStackName),
 			)
 			if err != nil {
 				fmt.Println(
@@ -290,17 +262,6 @@ func (c *Container) updateSwarmServices(ctx *cli.Context, selectedSwarmServicesT
 						fmt.Sprintf("Service %s updated successfully\n", svcToUpdate),
 					),
 				)
-			}
-
-			// Scale back the referral service
-			if svcToUpdate == "referral" {
-				if err := sshConn.ExecCommandPiped(
-					fmt.Sprintf("docker service scale %s_%s=1", dockerStackName, svcToUpdate),
-				); err != nil {
-					fmt.Println(styles.ErrorText.Render(
-						fmt.Sprintf("scaling referral service: %v\n", err),
-					))
-				}
 			}
 
 			done <- struct{}{}
@@ -368,14 +329,23 @@ func (c *Container) updateBrokerServerServices(selectedSwarmServicesToUpdate []s
 			}
 		}
 
+		cfg, err := c.ConfigRWriter.Read()
+		if err != nil {
+			return fmt.Errorf("reading config: %w", err)
+		}
+		brokerPrivateIp, err := c.HostsCfg.GetBrokerPrivateIp()
+		if err != nil || brokerPrivateIp == "" {
+			return fmt.Errorf("broker_private_ip not found in hosts.cfg")
+		}
 		if err := sshConn.ExecCommandPiped(
 			fmt.Sprintf(
-				`cd %s && docker compose down --rmi all %[2]s && BROKER_FEE_TBPS=%s REDIS_PW=%s docker compose up %[2]s -d`,
+				`cd %s && docker compose down --rmi all %[2]s && BROKER_FEE_TBPS=%s REDIS_PW=%s CHAIN_ID=%d BROKER_PRIVATE_IP=%s docker compose up %[2]s -d`,
 				brokerDir,
 				svcToUpdate,
-
 				feeTBPS,
 				redisPassword,
+				cfg.ChainId,
+				brokerPrivateIp,
 			),
 		); err != nil {
 			return err
@@ -391,10 +361,11 @@ func (c *Container) updateBrokerServerServices(selectedSwarmServicesToUpdate []s
 var githubPackageVersionsPage = map[string]string{
 	"api":                 "https://github.com/D8-X/d8x-trader-backend/pkgs/container/d8x-trader-main/versions",
 	"history":             "https://github.com/D8-X/d8x-trader-backend/pkgs/container/d8x-trader-history/versions",
-	"referral":            "https://github.com/D8-X/referral-system/pkgs/container/d8x-referral-system/versions",
 	"candles-pyth-client": "https://github.com/D8-X/d8x-candles/pkgs/container/d8x-candles-pyth-client/versions",
 	"candles-ws-server":   "https://github.com/D8-X/d8x-candles/pkgs/container/d8x-candles-ws-server/versions",
 	"candles-poly-client": "https://github.com/D8-X/d8x-candles/pkgs/container/d8x-candles-poly-client/versions",
+	"candles-v2-client":   "https://github.com/D8-X/d8x-candles/pkgs/container/d8x-candles-v2-client/versions",
+	"candles-v3-client":   "https://github.com/D8-X/d8x-candles/pkgs/container/d8x-candles-v3-client/versions",
 }
 
 // getTagsWithHashes is a hacky way for us to gather the sha digest hashes of

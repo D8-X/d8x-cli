@@ -10,8 +10,8 @@ import (
 // HostsFileInteractor interacts with hosts.cfg file
 type HostsFileInteractor interface {
 	GetBrokerPublicIp() (string, error)
+	GetBrokerPrivateIp() (string, error)
 	GetMangerPublicIp() (string, error)
-	GetMangerPrivateIp() (string, error)
 	GetWorkerIps() ([]string, error)
 	GetWorkerPrivateIps() ([]string, error)
 	GetAllPublicIps() []string
@@ -71,17 +71,17 @@ func (f *fsHostFileInteractor) GetBrokerPublicIp() (string, error) {
 	}
 	return f.cached.GetBrokerPublicIp()
 }
+func (f *fsHostFileInteractor) GetBrokerPrivateIp() (string, error) {
+	if err := f.ensureFileLoaded(); err != nil {
+		return "", err
+	}
+	return f.cached.GetBrokerPrivateIp()
+}
 func (f *fsHostFileInteractor) GetMangerPublicIp() (string, error) {
 	if err := f.ensureFileLoaded(); err != nil {
 		return "", err
 	}
 	return f.cached.GetMangerPublicIp()
-}
-func (f *fsHostFileInteractor) GetMangerPrivateIp() (string, error) {
-	if err := f.ensureFileLoaded(); err != nil {
-		return "", err
-	}
-	return f.cached.GetMangerPrivateIp()
 }
 func (f *fsHostFileInteractor) GetWorkerIps() ([]string, error) {
 	if err := f.ensureFileLoaded(); err != nil {
@@ -174,13 +174,29 @@ func (h *HostsFile) GetBrokerPublicIp() (string, error) {
 
 }
 
-func (h *HostsFile) GetMangerPrivateIp() (string, error) {
-	ip, err := h.FindPrivateIps("manager")
-	if err != nil {
-		return "", fmt.Errorf("manager private ip was not found in hosts file: %w", err)
+func (h *HostsFile) GetBrokerPrivateIp() (string, error) {
+	if ips, err := h.FindPrivateIps("broker"); err == nil && len(ips) > 0 {
+		return ips[0], nil
 	}
-	return ip[0], nil
+	inBroker := false
+	for _, line := range h.lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") {
+			inBroker = trimmed == "[broker]"
+			continue
+		}
+		if !inBroker || trimmed == "" {
+			continue
+		}
+		for _, field := range strings.Fields(trimmed) {
+			if strings.HasPrefix(field, "private_ip=") {
+				return strings.TrimPrefix(field, "private_ip="), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("broker private ip was not found in hosts file")
 }
+
 func (h *HostsFile) GetMangerPublicIp() (string, error) {
 	ip, err := h.FindFirstIp("[managers]")
 	if err != nil {

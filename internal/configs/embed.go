@@ -5,7 +5,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/go-yaml/yaml"
+	"gopkg.in/yaml.v2"
 )
 
 //go:embed embedded/*
@@ -28,6 +28,14 @@ func GetBrokerServerDockerComposeFile() ([]byte, error) {
 		return nil, err
 	}
 
+	return io.ReadAll(fs)
+}
+
+func GetSetupAnsiblePlaybook() ([]byte, error) {
+	fs, err := EmbededConfigs.Open("embedded/playbooks/setup.ansible.yaml")
+	if err != nil {
+		return nil, err
+	}
 	return io.ReadAll(fs)
 }
 

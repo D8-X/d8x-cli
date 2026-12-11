@@ -3,9 +3,6 @@ package configs
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-
-	"github.com/D8-X/d8x-cli/internal/styles"
 )
 
 //go:generate mockgen -package mocks -destination ../mocks/configs.go . D8XConfigReadWriter
@@ -22,8 +19,6 @@ const (
 
 	D8XServiceHistory D8XServiceName = "history"
 
-	D8XServiceReferral D8XServiceName = "referral"
-
 	D8XServiceCandlesWs D8XServiceName = "candles_ws"
 )
 
@@ -33,7 +28,6 @@ var SuggestedSubdomains = map[D8XServiceName]string{
 	D8XServiceMainHTTP:  "api",
 	D8XServiceMainWS:    "ws",
 	D8XServiceHistory:   "history",
-	D8XServiceReferral:  "referral",
 	D8XServiceCandlesWs: "candles",
 }
 
@@ -45,8 +39,6 @@ type D8XConfig struct {
 	AWSConfig    *D8XAWSConfig    `json:"aws_config"`
 
 	BrokerServerConfig D8XBrokerServerConfig `json:"broker_server_config"`
-
-	ReferralConfig ReferralConfig `json:"referral_config"`
 
 	// Chain id of all services
 	ChainId uint `json:"chain_id"`
@@ -70,8 +62,6 @@ type D8XConfig struct {
 	// services
 	SetupDomain string `json:"setup_domain"`
 
-	// Whether metrics services were deployed
-	MetricsDeployed bool `json:"metrics_deployed"`
 	// Whether broker server is deployed
 	BrokerDeployed        bool `json:"broker_deployed"`
 	BrokerNginxDeployed   bool `json:"broker_nginx_deployed"`
@@ -81,9 +71,6 @@ type D8XConfig struct {
 	SwarmDeployed        bool `json:"swarm_deployed"`
 	SwarmNginxDeployed   bool `json:"swarm_nginx_deployed"`
 	SwarmCertbotDeployed bool `json:"swarm_certbot_deployed"`
-
-	// MD5 hash of last created ssh private key, empty string initially
-	SSHKeyMD5 string `json:"ssh_key_hash"`
 
 	// Ansible related configuration details
 	ConfigDetails ConfigurationDetails `json:"configuration_details"`
@@ -121,7 +108,6 @@ type ConfigurationDetails struct {
 // ResetDeploymentStatus cleans up deployment status of all services/servers,
 // etc. Should be called and stored after tf-destroy.
 func (d *D8XConfig) ResetDeploymentStatus() {
-	d.MetricsDeployed = false
 	d.BrokerDeployed = false
 	d.BrokerNginxDeployed = false
 	d.BrokerCertbotDeployed = false
@@ -132,11 +118,6 @@ func (d *D8XConfig) ResetDeploymentStatus() {
 		Done:              false,
 		ConfiguredServers: []string{},
 	}
-}
-
-type ReferralConfig struct {
-	// ExecutorAddress     string `json:"executor_address"`
-	BrokerPayoutAddress string `json:"broker_payout_address"`
 }
 
 func (d *D8XConfig) IsEmpty() bool {
@@ -167,7 +148,6 @@ type D8XLinodeConfig struct {
 	DbId               string `json:"db_id"`
 	Region             string `json:"region"`
 	LabelPrefix        string `json:"label_prefix"`
-	SwarmWorkerSize    string `json:"swarm_worker_size"`
 	SwarmNodeSize      string `json:"swarm_node_size"`
 	BrokerServerSize   string `json:"broker_server_size"`
 	CreateBrokerServer bool   `json:"create_broker_server"`
@@ -177,14 +157,14 @@ type D8XLinodeConfig struct {
 }
 
 type D8XAWSConfig struct {
-	AccesKey               string `json:"access_key"`
-	SecretKey              string `json:"secret_key"`
-	Region                 string `json:"region"`
-	LabelPrefix            string `json:"label_prefix"`
-	RDSInstanceClass       string `json:"rds_instance_class"`
-	CreateBrokerServer     bool   `json:"create_broker_server"`
-	RDSCredentialsFilePath string `json:"rds_credentials_file_path"`
-	DeploySwarm            bool   `json:"deploy_swarm"`
+	AccesKey           string `json:"access_key"`
+	SecretKey          string `json:"secret_key"`
+	Region             string `json:"region"`
+	LabelPrefix        string `json:"label_prefix"`
+	RDSInstanceClass   string `json:"rds_instance_class"`
+	SwarmNodeSize      string `json:"swarm_node_size"`
+	CreateBrokerServer bool   `json:"create_broker_server"`
+	DeploySwarm        bool   `json:"deploy_swarm"`
 	// Number of worker servers to deploy in swarm
 	NumWorker int `json:"num_worker"`
 }
@@ -204,11 +184,6 @@ type D8XBrokerServerConfig struct {
 	FeeInputPercent string `json:"fee_input_percent"`
 
 	RedisPassword string `json:"redis_password"`
-
-	// Executor address must match the provided Executor private key in swarm
-	// setup. This is referral executor address, even though managed on broker
-	// config.
-	ExecutorAddress string `json:"executor_address"`
 }
 
 func NewD8XConfig() *D8XConfig {
@@ -217,92 +192,74 @@ func NewD8XConfig() *D8XConfig {
 	}
 }
 
-// D8XConfigReadWriter reads and writes D8X config to storage system. If file
-// does not exists it is created automatically.
 type D8XConfigReadWriter interface {
-	// Read reads the config from underlying storagesystem. If config is not
-	// found, an empty D8XConfig is returned
 	Read() (*D8XConfig, error)
-
-	// Write writes given D8XConfig to underlying storage system
 	Write(*D8XConfig) error
-
-	// GetPath returns the full path of config file
-	GetPath() string
-
-	// WriteTo writes the contents of cfg to the provided filePath
-	WriteTo(filePath string, cfg *D8XConfig) error
 }
 
-func NewFileBasedD8XConfigRW(filePath string) D8XConfigReadWriter {
-	return &d8xConfigFileReadWriter{filePath: filePath}
+func NewInMemoryD8XConfigRW(initial *D8XConfig) D8XConfigReadWriter {
+	if initial == nil {
+		initial = NewD8XConfig()
+	}
+	if initial.Services == nil {
+		initial.Services = make(map[D8XServiceName]D8XService)
+	}
+	if initial.HttpRpcList == nil {
+		initial.HttpRpcList = make(map[string][]string)
+	}
+	if initial.WsRpcList == nil {
+		initial.WsRpcList = make(map[string][]string)
+	}
+	return &d8xConfigMemReadWriter{cfg: initial}
 }
 
-var _ (D8XConfigReadWriter) = (*d8xConfigFileReadWriter)(nil)
-
-type d8xConfigFileReadWriter struct {
-	filePath string
-
-	warningShown bool
+type d8xConfigMemReadWriter struct {
+	cfg *D8XConfig
 }
 
-func (d *d8xConfigFileReadWriter) GetPath() string {
-	return d.filePath
+func (m *d8xConfigMemReadWriter) Read() (*D8XConfig, error) {
+	// Deep-copy so concurrent read/mutate/write callers don't observe each other.
+	data, err := json.Marshal(m.cfg)
+	if err != nil {
+		return nil, err
+	}
+	out := NewD8XConfig()
+	if err := json.Unmarshal(data, out); err != nil {
+		return nil, err
+	}
+	if out.Services == nil {
+		out.Services = make(map[D8XServiceName]D8XService)
+	}
+	if out.HttpRpcList == nil {
+		out.HttpRpcList = make(map[string][]string)
+	}
+	if out.WsRpcList == nil {
+		out.WsRpcList = make(map[string][]string)
+	}
+	return out, nil
 }
 
-func (d *d8xConfigFileReadWriter) Read() (*D8XConfig, error) {
-	cfg := NewD8XConfig()
-	if contents, err := os.ReadFile(d.filePath); err != nil {
-		// Print error message to indicate empty config when not intended. Only
-		// once in current session!
-		if !d.warningShown {
-			fmt.Println(
-				styles.ErrorText.Render(
-					fmt.Sprintf("Config file was not found: %s", d.filePath),
-				),
-			)
-			d.warningShown = true
-		}
-		return cfg, nil
-	} else {
-		if err := json.Unmarshal(contents, cfg); err != nil {
-			return nil, err
-		}
+func (m *d8xConfigMemReadWriter) Write(cfg *D8XConfig) error {
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		m.cfg = cfg
+		return nil
 	}
-
-	// Make sure we initialize nil-able fields
-	if cfg.Services == nil {
-		cfg.Services = make(map[D8XServiceName]D8XService)
+	clone := NewD8XConfig()
+	if err := json.Unmarshal(data, clone); err != nil {
+		m.cfg = cfg
+		return nil
 	}
-	if cfg.HttpRpcList == nil {
-		cfg.HttpRpcList = make(map[string][]string)
+	if clone.Services == nil {
+		clone.Services = make(map[D8XServiceName]D8XService)
 	}
-	if cfg.WsRpcList == nil {
-		cfg.WsRpcList = make(map[string][]string)
+	if clone.HttpRpcList == nil {
+		clone.HttpRpcList = make(map[string][]string)
 	}
-
-	return cfg, nil
-}
-
-func (d *d8xConfigFileReadWriter) Write(cfg *D8XConfig) error {
-	if buf, err := json.MarshalIndent(cfg, "", "\t"); err != nil {
-		return err
-	} else {
-		if err := os.WriteFile(d.filePath, buf, 0666); err != nil {
-			return err
-		}
+	if clone.WsRpcList == nil {
+		clone.WsRpcList = make(map[string][]string)
 	}
-	return nil
-}
-
-func (d *d8xConfigFileReadWriter) WriteTo(filePath string, cfg *D8XConfig) error {
-	if buf, err := json.MarshalIndent(cfg, "", "\t"); err != nil {
-		return err
-	} else {
-		if err := os.WriteFile(filePath, buf, 0666); err != nil {
-			return err
-		}
-	}
+	m.cfg = clone
 	return nil
 }
 

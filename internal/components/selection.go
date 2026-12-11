@@ -1,6 +1,7 @@
 package components
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -34,7 +35,7 @@ func newSelection(selection []string, opts ...SelectionOpts) ([]string, error) {
 	}
 
 	if v, ok := out.(exitModel); ok {
-		return nil, fmt.Errorf(v.Message())
+		return nil, errors.New(v.Message())
 	}
 
 	selected := make([]string, 0, len(selection))
@@ -52,10 +53,9 @@ func newSelection(selection []string, opts ...SelectionOpts) ([]string, error) {
 var _ tea.Model = (*selectionModel)(nil)
 
 type selectionModel struct {
-	selection    []string
-	selected     []bool
-	cursor       int
-	doneSelected bool
+	selection []string
+	selected  []bool
+	cursor    int
 
 	// Allows only 1 item to be selected
 	oneSelectedOnly bool
@@ -200,7 +200,6 @@ type selectOptSelectEnter struct {
 }
 
 func (opt selectOptSelectEnter) Apply(s *selectionModel) {
-	s.doneSelected = true
 	s.cursor = len(s.selection)
 }
 

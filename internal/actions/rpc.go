@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,9 +13,24 @@ import (
 	"github.com/D8-X/d8x-cli/internal/styles"
 )
 
+func uniqueStrings(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
 type ChainJsonEntry struct {
 	SDKNetwork               string `json:"sdkNetwork"`
-	DefaultPythWSEndpoint    string `json:"priceServiceWSEndpoint"`
 	DefaultPythHTTPSEndpoint string `json:"priceServiceHTTPSEndpoint"`
 	// Chain type is either testnet or mainnet
 	Type string `json:"type"`
@@ -31,6 +45,7 @@ type rpcTransport string
 func (r rpcTransport) SecureProtocolPrefix() string {
 	return string(r) + "s://"
 }
+
 func (r rpcTransport) ProtocolPrefix() string {
 	return string(r) + "://"
 }
@@ -215,16 +230,6 @@ func (c ChainJson) getChainSDKName(chainId string) string {
 	return entry.SDKNetwork
 }
 
-// getDefaultPythWSEndpoint retrieves the default pyth websocket endpoint from
-// chain.json config
-func (c ChainJson) getDefaultPythWSEndpoint(chainId string) string {
-	entry, exists := c[chainId]
-	if !exists {
-		return c["default"].DefaultPythWSEndpoint
-	}
-	return entry.DefaultPythWSEndpoint
-}
-
 // getDefaultPythHTTPSEndpoint retrieves the default pyth https endpoint from
 // chain.json config
 func (c ChainJson) getDefaultPythHTTPSEndpoint(chainId string) string {
@@ -243,11 +248,6 @@ func (c ChainJson) GetChainType(chainId string) string {
 	return entry.Type
 }
 
-type WSRPCSlice struct {
-	Entries     []string
-	OmitIfEmpty bool
-}
-
 type RPCConfigEntry struct {
 	ChainId  uint     `json:"chainId"`
 	HttpRpcs []string `json:"HTTP"`
@@ -261,15 +261,15 @@ type RPCConfigEntry struct {
 // public rpc urls (in embedded configs). When wsRpcs is nil, WS field will be
 // omitted, however, when it is empty slice - it will be included as empty array
 // in json output.
-func (c *Container) editRpcConfigUrls(rpcConfigFilePath string, chainId uint, wsRpcs, httpRpcs []string) error {
-	rpcCfg, err := os.ReadFile(rpcConfigFilePath)
-	if err != nil {
-		return err
-	}
+func (c *Container) editRpcConfigUrlsBytes(rpcCfg []byte, chainId uint, wsRpcs, httpRpcs []string) ([]byte, error) {
 	rpcConfig := []RPCConfigEntry{}
 	if err := json.Unmarshal(rpcCfg, &rpcConfig); err != nil {
-		return err
+		return nil, err
 	}
+	return c.editRpcConfigParsed(rpcConfig, chainId, wsRpcs, httpRpcs)
+}
+
+func (c *Container) editRpcConfigParsed(rpcConfig []RPCConfigEntry, chainId uint, wsRpcs, httpRpcs []string) ([]byte, error) {
 
 	// Find and replace our RPC config entry or create it if not found (for
 	// given chainId)
@@ -281,33 +281,23 @@ func (c *Container) editRpcConfigUrls(rpcConfigFilePath string, chainId uint, ws
 
 	for i, entry := range rpcConfig {
 		if entry.ChainId == chainId {
-			// Append existing urls to our new entry
-			entry.HttpRpcs = slices.Compact(append(entry.HttpRpcs, newEntry.HttpRpcs...))
+			entry.HttpRpcs = uniqueStrings(append(entry.HttpRpcs, newEntry.HttpRpcs...))
 
-			// Make sure to remove any pre-existing empty entries
-			entry.HttpRpcs = slices.DeleteFunc(entry.HttpRpcs, func(s string) bool {
-				return s == ""
-			})
-
-			// Only append ws rpcs if they are provided. If ws values are non
-			// nil we must create WS field entry if it doesn't exist.
 			if wsRpcs != nil {
-				if entry.WsRpcs == nil {
-					entry.WsRpcs = &[]string{}
+				existing := []string{}
+				if entry.WsRpcs != nil {
+					existing = *entry.WsRpcs
 				}
-				tmp := slices.Compact(append(*entry.WsRpcs, wsRpcs...))
+				tmp := uniqueStrings(append(existing, wsRpcs...))
 				entry.WsRpcs = &tmp
-			}
-
-			if entry.WsRpcs != nil {
-				// Make sure to remove any pre-existing empty entries
-				*entry.WsRpcs = slices.DeleteFunc(*entry.WsRpcs, func(s string) bool {
-					return s == ""
-				})
+			} else if entry.WsRpcs != nil {
+				tmp := uniqueStrings(*entry.WsRpcs)
+				entry.WsRpcs = &tmp
 			}
 
 			rpcConfig[i] = entry
 			found = true
+			break
 		}
 	}
 
@@ -321,23 +311,21 @@ func (c *Container) editRpcConfigUrls(rpcConfigFilePath string, chainId uint, ws
 
 	marshalled, err := json.MarshalIndent(rpcConfig, "", "\t")
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	return c.FS.WriteFile(rpcConfigFilePath, marshalled)
+	return marshalled, nil
 }
 
 // DistributeRpcs distribute rpc from cfg (user supplied rpcs) based on provided
 // serviceIndex. RPC distribution is done in a card dealing way (serviceIndex 0
-// gets 0, 0 + numServices, 0 + 2*numServices, etc.). We currently support 4
-// services which need rpcs: main, history, referral and broker-server
-// (optional) with serviceIndex values 0, 1,2 and 3 respectively. It is
-// suggested to have at least 4 Http rpcs added (3 without broker). Only
-// serviceIndex 0 and 1 gets websockets (main, history). Returned slices are
-// http and ws rpcs list.
+// gets 0, 0 + numServices, 0 + 2*numServices, etc.). We currently support 3
+// services which need rpcs: main, history and broker-server (optional) with
+// serviceIndex values 0, 1 and 2 respectively. It is suggested to have at least
+// 3 Http rpcs added (2 without broker). Only serviceIndex 0 and 1 gets
+// websockets (main, history). Returned slices are http and ws rpcs list.
 func DistributeRpcs(serviceIndex int, chainId string, cfg *configs.D8XConfig) ([]string, []string) {
 	// Maximum number of serviceIndex for http/ws lists
-	// main, history, referral
+	// main, history, candles
 	httpServices := 3
 	// main, history
 	wsServices := 2

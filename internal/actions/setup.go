@@ -22,10 +22,22 @@ func (c *Container) Setup(ctx *cli.Context) error {
 		fmt.Println(styles.ErrorText.Render(fmt.Sprintf("Init error: %v", err)))
 	}
 
+	env, err := c.EnsureEnvironment(cfg)
+	if err != nil {
+		return err
+	}
+	if err := c.ensureSSHKey(env); err != nil {
+		return err
+	}
+
 	// Prompt to clean up config when it exists
 	if !cfg.IsEmpty() {
 		keepConfig, err := c.TUI.NewPrompt(
-			fmt.Sprintf("Existing configuration (%s) was found. Do you want to use it?", cfg.ServerProvider),
+			yesNoQuestion(
+				fmt.Sprintf("Existing configuration (%s) was found. Reuse it?", cfg.ServerProvider),
+				"keeps the stored provider, server sizes and secrets, and asks only for values that are missing",
+				"offers to clear the loaded configuration so every value is collected again from scratch",
+			),
 			true,
 		)
 
@@ -36,21 +48,24 @@ func (c *Container) Setup(ctx *cli.Context) error {
 			// Print out a warning one more time to prevent accidental deletion
 			// of config
 			fmt.Println(
-				styles.AlertImportant.Render("Warning! Existing configuration will be completely removed!"),
+				styles.AlertImportant.Render("Warning! This discards every value the cli has loaded for this environment."),
 			)
-			if yes, err := c.TUI.NewPrompt("Are you sure you want to continue?", false); err != nil {
+			clearCfg, err := c.TUI.NewPrompt(
+				yesNoQuestion(
+					"Clear the loaded configuration now?",
+					"empties the in memory config; provider, server sizes and secrets are re-read from the infra repo and Bitwarden on the next env selection",
+					"keeps the existing configuration and continues with it",
+				),
+				false,
+			)
+			if err != nil {
 				return err
-			} else if yes {
-				// Make a backup of the existing config just in case
-				backup := c.ConfigRWriter.GetPath() + ".backup-" + time.Now().Format("2006-01-02_15:04:05")
-				if err := c.ConfigRWriter.WriteTo(backup, cfg); err != nil {
-					return err
-				}
-				fmt.Printf("Backup of the existing configuration was saved to %s\n\n", backup)
-
+			}
+			if clearCfg {
 				if err := c.ConfigRWriter.Write(&configs.D8XConfig{}); err != nil {
 					return err
 				}
+				fmt.Println(styles.ItalicText.Render("In-memory config cleared. Truthful state will be re-loaded from infra repo + Bitwarden on the next env selection."))
 			}
 		}
 	}
@@ -60,6 +75,34 @@ func (c *Container) Setup(ctx *cli.Context) error {
 		return err
 	}
 
+	total := 2
+	if c.Input.setup.deployBroker {
+		total++
+		if c.Input.runBrokerNginxCertbot {
+			total++
+		}
+	}
+	if c.Input.setup.deploySwarm {
+		total++
+		if c.Input.runSwarmNginxCertbot {
+			total++
+		}
+	}
+	step := 0
+	announce := func(name, desc string) {
+		step++
+		banner := styles.PurpleBgText.Copy().Padding(0, 2).Render(
+			fmt.Sprintf(" STEP %d/%d: %s ", step, total, name),
+		)
+		fmt.Println()
+		fmt.Println(banner)
+		if desc != "" {
+			fmt.Println(styles.ItalicText.Render(desc))
+		}
+		fmt.Println()
+	}
+
+	announce("provision", "Run terraform to create the cloud servers (manager, workers, broker)")
 	if err := c.Provision(ctx); err != nil {
 		return err
 	}
@@ -72,6 +115,7 @@ func (c *Container) Setup(ctx *cli.Context) error {
 		c.TUI.NewTimer(waitFor, "Waiting for SSHDs to start on nodes")
 	}
 
+	announce("configure", "Run ansible to install docker, swarm, users, ssh keys on the servers")
 	// If configuration fails we might still want to proceed with other actions
 	// in case this is a retry
 	if err := c.Configure(ctx); err != nil {
@@ -81,25 +125,31 @@ func (c *Container) Setup(ctx *cli.Context) error {
 		if cfg.ServerProvider == configs.D8XServerProviderLinode && (cfg.SwarmDeployed || cfg.BrokerDeployed) {
 			fmt.Println("Some configuration steps failed, but we will continue with other actions...")
 		} else {
-			if ok, _ := c.TUI.NewPrompt("Configuration failed, do you want to continue?", false); !ok {
+			cont, perr := c.TUI.NewPrompt(
+				yesNoQuestion(
+					"The \"configure\" step failed. Continue with the remaining setup steps?",
+					"runs broker deploy, swarm deploy and nginx anyway, which may fail again or leave the cluster half configured",
+					"stops here and returns the configure error so you can fix it and rerun \"d8x setup\"",
+				),
+				false,
+			)
+			if perr != nil {
+				return perr
+			}
+			if !cont {
 				return err
 			}
 		}
 	}
 
-	// Deploy metrics stack if user wants to
-	if c.Input.setup.deployMetrics {
-		if err := c.DeployMetrics(ctx); err != nil {
-			return err
-		}
-	}
-
 	if c.Input.setup.deployBroker {
+		announce("broker-deploy", "Deploy the broker server (signs orders) on its host")
 		if err := c.BrokerDeploy(ctx); err != nil {
 			return err
 		}
 
 		if c.Input.runBrokerNginxCertbot {
+			announce("broker-nginx", "Set up nginx and certbot SSL in front of the broker server")
 			if err := c.BrokerServerNginxCertbotSetup(ctx); err != nil {
 				return err
 			}
@@ -107,18 +157,31 @@ func (c *Container) Setup(ctx *cli.Context) error {
 	}
 
 	if c.Input.setup.deploySwarm {
+		announce("swarm-deploy", "Deploy the trader-backend swarm stack (api, history, redis, ...)")
 		if err := c.SwarmDeploy(ctx); err != nil {
 			return err
 		}
 
 		if c.Input.runSwarmNginxCertbot {
+			announce("swarm-nginx", "Set up nginx and certbot SSL in front of the swarm services")
 			if err := c.SwarmNginx(ctx); err != nil {
 				return err
 			}
 		}
 	}
 
-	if ok, _ := c.TUI.NewPrompt("Do you want to perform services healthchecks?", true); ok {
+	runHealth, err := c.TUI.NewPrompt(
+		yesNoQuestion(
+			"Run health checks against the deployed services now?",
+			"probes the api, history, candles and broker endpoints and prints which ones answered",
+			"finishes setup without probing; you can run \"d8x health\" at any time later",
+		),
+		true,
+	)
+	if err != nil {
+		return err
+	}
+	if runHealth {
 		if err := c.HealthCheck(ctx); err != nil {
 			return err
 		}
