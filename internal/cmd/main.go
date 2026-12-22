@@ -214,6 +214,25 @@ func RunD8XCli() {
 				Usage:  "Fix faulty ingress network",
 				Action: container.IngressFix,
 			},
+			{
+				Name:        "rotate",
+				Usage:       "Replace the SSH key or the sudo password on every server of an environment (Linode only)",
+				Description: RotateDescription,
+				Subcommands: []*cli.Command{
+					{
+						Name:        "ssh-key",
+						Usage:       "Replace the SSH key on every server and in Bitwarden",
+						Action:      container.RotateSSHKey,
+						Description: RotateSSHKeyDescription,
+					},
+					{
+						Name:        "password",
+						Usage:       "Set a new sudo password on every server and in Bitwarden",
+						Action:      container.RotatePassword,
+						Description: RotatePasswordDescription,
+					},
+				},
+			},
 		},
 		// Global flags accessible to all subcommands
 		Flags: []cli.Flag{
